@@ -9,8 +9,11 @@
 //
 // Every field is taken from data the guest validated: the rebuilt header,
 // its computed hash, the tx envelopes, the withdrawals, the requests and
-// the BAL produced by execution. The Amsterdam schema is used for every
-// fork; fields a fork lacks are empty / zero.
+// the BAL produced by execution. That is the Amsterdam schema. A block of an
+// earlier fork commits to the containers of the forks before it, as reth and
+// geth do: ExecutionPayload with the 17 fields of Deneb (no block_access_list,
+// no slot_number) and ExecutionRequests with the 3 lists of Electra (no
+// EIP-8282 builder requests).
 
 #pragma once
 

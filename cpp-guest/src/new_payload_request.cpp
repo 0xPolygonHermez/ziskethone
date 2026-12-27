@@ -9,6 +9,7 @@
 #include "zeg/block_header.hpp"
 #include "zeg/consensus_info.hpp"
 #include "zeg/fatal.hpp"
+#include "zeg/fork.hpp"
 #include "zeg/rlp.hpp"
 #include "zeg/ssz.hpp"
 #include "zeg/transactions.hpp"
@@ -25,9 +26,15 @@ constexpr uint64_t kMaxExtraDataBytes = 32;
 // VersionedHashes is List[VersionedHash, MAX_BLOB_COMMITMENTS_PER_BLOCK].
 constexpr uint64_t kMaxBlobCommitmentsPerBlock = 4096;
 
-// Number of active fields of the two progressive containers.
-constexpr unsigned kExecutionPayloadFields  = 19;
-constexpr unsigned kExecutionRequestsFields = 5;
+// Fields of the two progressive containers. Amsterdam adds two to each: the payload's
+// block_access_list and slot_number, and the EIP-8282 builder deposit and exit lists.
+// A block of an earlier fork commits to the containers without them (a Deneb payload,
+// Electra's three request lists), as reth and geth do: the active-fields bitmap is part
+// of the root, so even fields left empty would change it.
+constexpr unsigned kExecutionPayloadFields     = 19;
+constexpr unsigned kExecutionRequestsFields    = 5;
+constexpr unsigned kPreAmsterdamPayloadFields  = 17;
+constexpr unsigned kPreAmsterdamRequestsFields = 3;
 
 Chunk bytes32_root(const evmc::bytes32& v) noexcept { return v; }
 
@@ -141,14 +148,14 @@ Chunk request_root(const RequestType& t, const uint8_t* record) noexcept {
 
 // state.requests() holds one `type || records` blob per non-empty type, in
 // ascending type order (EIP-7685); absent types are empty lists.
-Chunk execution_requests_root(const ZiskStateDB& state) {
+Chunk execution_requests_root(const ZiskStateDB& state, unsigned n_fields) {
     Chunk lists[kExecutionRequestsFields];
     for (auto& l : lists) l = progressive_list_root({});
     int last_type = -1;
     for (const auto& blob : state.requests()) {
         if (blob.empty()) fatal("execution requests: empty request blob");
         const unsigned type = blob[0];
-        if (type >= kExecutionRequestsFields || int(type) <= last_type) {
+        if (type >= n_fields || int(type) <= last_type) {
             fatal("execution requests: unknown or out-of-order request type");
         }
         last_type = int(type);
@@ -164,14 +171,15 @@ Chunk execution_requests_root(const ZiskStateDB& state) {
         }
         lists[type] = progressive_list_root(roots);
     }
-    return progressive_container_root(lists);
+    return progressive_container_root({lists, n_fields});
 }
 
 Chunk execution_payload_root(const BlockHeader&   h,
                              const evmc::bytes32& block_hash,
                              const Transactions&  txs,
                              const ConsensusInfo& consensus,
-                             const ZiskStateDB&   state) {
+                             const ZiskStateDB&   state,
+                             unsigned             n_fields) {
     const Chunk fields[kExecutionPayloadFields] = {
         bytes32_root(h.parent_hash),
         address_root(h.coinbase),
@@ -193,7 +201,7 @@ Chunk execution_payload_root(const BlockHeader&   h,
         ssz::progressive_byte_list_root(state.block_access_list_rlp()),
         ssz::uint64_root(h.slot_number),
     };
-    return progressive_container_root(fields);
+    return progressive_container_root({fields, n_fields});
 }
 
 }  // namespace
@@ -203,11 +211,14 @@ evmc::bytes32 new_payload_request_root(const BlockHeader&   header,
                                        const Transactions&  transactions,
                                        const ConsensusInfo& consensus,
                                        const ZiskStateDB&   state) {
-    const Chunk fields[] = {
-        execution_payload_root(header, block_hash, transactions, consensus, state),
+    const bool  amsterdam = consensus.fork_id() >= ForkId::Amsterdam;
+    const Chunk fields[]  = {
+        execution_payload_root(header, block_hash, transactions, consensus, state,
+                               amsterdam ? kExecutionPayloadFields : kPreAmsterdamPayloadFields),
         versioned_hashes_root(transactions),
         bytes32_root(header.parent_beacon_block_root),
-        execution_requests_root(state),
+        execution_requests_root(state, amsterdam ? kExecutionRequestsFields
+                                                 : kPreAmsterdamRequestsFields),
     };
     return progressive_container_root(fields);
 }
